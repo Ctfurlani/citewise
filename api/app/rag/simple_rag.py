@@ -7,9 +7,10 @@ from pathlib import Path
 import anthropic
 import chromadb
 from chromadb.api.models.Collection import Collection
+from chromadb.api.types import Where
 from dotenv import load_dotenv
 
-from app.rag.hybrid import hybrid_search, vector_search
+from app.rag.hybrid import Chunk, hybrid_search, vector_search
 from app.rag.rerank import RERANK_CANDIDATES, rerank
 
 API_DIR = Path(__file__).resolve().parents[2]
@@ -60,23 +61,40 @@ def index(collection: Collection, docs: list[tuple[str, str]]) -> int:
     return len(ids)
 
 
-def retrieve(
-    collection: Collection, question: str, k: int = 4, mode: str = "hybrid+rerank"
-) -> list[tuple[str, str]]:
-    """Return the k best (source file name, chunk text) pairs for the question.
+def retrieve_chunks(
+    collection: Collection,
+    question: str,
+    k: int = 4,
+    mode: str = "hybrid+rerank",
+    where: Where | None = None,
+) -> list[Chunk]:
+    """Return the k best Chunk objects for the question.
 
     Modes: "vector" (embeddings only), "hybrid" (embeddings fused with BM25),
     "hybrid+rerank" (hybrid, then scored by a small Claude model).
     """
     if mode == "vector":
-        chunks = vector_search(collection, question, k)
-    elif mode == "hybrid":
-        chunks = hybrid_search(collection, question)[:k]
-    elif mode == "hybrid+rerank":
-        chunks = rerank(question, hybrid_search(collection, question)[:RERANK_CANDIDATES], k)
-    else:
-        raise ValueError(f"unknown mode: {mode}")
-    return [(chunk.source, chunk.text) for chunk in chunks]
+        return vector_search(collection, question, k, where=where)
+    if mode == "hybrid":
+        return hybrid_search(collection, question, candidates=max(20, k), where=where)[:k]
+    if mode == "hybrid+rerank":
+        candidates = hybrid_search(
+            collection, question, candidates=max(20, k), where=where
+        )[: max(RERANK_CANDIDATES, k)]
+        return rerank(question, candidates, k)
+    raise ValueError(f"unknown mode: {mode}")
+
+
+def retrieve(
+    collection: Collection,
+    question: str,
+    k: int = 4,
+    mode: str = "hybrid+rerank",
+    where: Where | None = None,
+) -> list[tuple[str, str]]:
+    """Return the k best (source file name, chunk text) pairs for the question."""
+    chunks = retrieve_chunks(collection, question, k=k, mode=mode, where=where)
+    return [(item.source, item.text) for item in chunks]
 
 
 def cited_sources(text: str) -> list[str]:
